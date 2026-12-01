@@ -1,0 +1,66 @@
+# Local development stack. Databases are NOT published to the host (no ports:),
+# so only containers on this compose network can reach them.
+# Mongo/Redis here have no password: fine for a local demo, NOT for production.
+#
+#   docker compose up --build                       # app + mongo + redis
+#   docker compose --profile test run --rm test     # tests with -race + integration tests
+
+services:
+  mongo:
+    image: mongo:7
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - mongo-data:/data/db
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    env_file: .env # LINE_CHANNEL_SECRET, LINE_CHANNEL_ACCESS_TOKEN (see .env.example)
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      REDIS_ADDR: redis:6379
+    ports:
+      - "8080:8080"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Runs the whole test suite with the race detector (the golang image has gcc,
+  # which Windows lacks here) against the real Mongo and Redis above.
+  test:
+    profiles: ["test"]
+    image: golang:1.25
+    working_dir: /src
+    command: go test -race -count=1 ./...
+    environment:
+      CGO_ENABLED: "1"
+      GOTOOLCHAIN: local # never auto-download another Go version
+      MONGO_URI: mongodb://mongo:27017
+      REDIS_ADDR: redis:6379
+      GOCACHE: /cache/go-build
+      GOMODCACHE: /cache/go-mod
+    volumes:
+      - .:/src
+      - go-cache:/cache # build + module cache live in a volume, not in your repo
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mongo-data:
+  go-cache:
