@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jirasinn/line-webhook-bot-go/internal/bot"
+	"github.com/jirasinn/line-webhook-bot-go/internal/gold"
 	"github.com/jirasinn/line-webhook-bot-go/internal/line"
 	"github.com/jirasinn/line-webhook-bot-go/internal/notify"
 	"github.com/jirasinn/line-webhook-bot-go/internal/storage"
@@ -81,11 +82,22 @@ func run(log *slog.Logger) error {
 		lineClient.BaseURL = baseURL
 	}
 
-	b := bot.New(lineClient, deduper, store, bot.Config{CardButtonURL: cardURL}, log)
+	defaultUserID := os.Getenv("LINE_DEFAULT_USER_ID")
+	var goldCtrl bot.GoldController
+	if goldBase := os.Getenv("GOLD_API_BASE_URL"); goldBase != "" {
+		goldCtrl = gold.NewClient(goldBase)
+		log.Info("2-way gold-quant-terminal control enabled", "url", goldBase)
+	}
+
+	b := bot.New(lineClient, deduper, store, bot.Config{
+		CardButtonURL: cardURL,
+		Gold:          goldCtrl,
+		OwnerUserID:   defaultUserID,
+	}, log)
 	hook := webhook.NewHandler(secret, b, log)
 	notifier := notify.NewHandler(
 		lineClient,
-		os.Getenv("LINE_DEFAULT_USER_ID"),
+		defaultUserID,
 		os.Getenv("NOTIFY_API_KEY"),
 		log,
 	)

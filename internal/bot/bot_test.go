@@ -166,3 +166,62 @@ func TestBot_EventWithoutIDIsNotDeduped(t *testing.T) {
 		t.Fatalf("replies = %d, want 2 (no id => cannot dedupe)", len(r.messages))
 	}
 }
+
+
+type fakeGold struct {
+	lastEnabled *bool
+}
+
+func (f *fakeGold) GetPortfolioCard(context.Context) (line.FlexMessage, error) {
+	return line.NewAlertCard(line.AlertCard{Event: "PORTFOLIO", Title: "Portfolio OK"}), nil
+}
+
+func (f *fakeGold) SetBotEnabled(_ context.Context, enabled bool) (line.FlexMessage, error) {
+	f.lastEnabled = &enabled
+	return line.NewAlertCard(line.AlertCard{Event: "BOT_CONTROL", Title: "Toggled"}), nil
+}
+
+func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
+	r := &fakeReplier{}
+	fg := &fakeGold{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := New(r, NewMemoryDeduper(time.Hour), NewMemoryStore(), Config{
+		Gold:        fg,
+		OwnerUserID: "U_OWNER",
+	}, log)
+
+	// Stranger tries "พอร์ต" -> blocked
+	strangerEv := textEvent("e-stranger", "rt1", "พอร์ต")
+	strangerEv.Source.UserID = "U_STRANGER"
+	b.HandleEvents(context.Background(), []line.Event{strangerEv})
+	if len(r.messages) != 1 {
+		t.Fatalf("expected 1 reply, got %d", len(r.messages))
+	}
+	if _, ok := r.messages[0][0].(line.TextMessage); !ok {
+		t.Fatalf("expected plain text rejection for stranger, got %#v", r.messages[0][0])
+	}
+
+	// Owner sends "พอร์ต" -> Flex card
+	ownerEv := textEvent("e-owner-1", "rt2", "พอร์ต")
+	ownerEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{ownerEv})
+	if _, ok := r.messages[1][0].(line.FlexMessage); !ok {
+		t.Fatalf("expected FlexMessage for owner status, got %#v", r.messages[1][0])
+	}
+
+	// Owner sends "หยุดบอท" -> calls SetBotEnabled(false)
+	pauseEv := textEvent("e-owner-2", "rt3", "หยุดบอท")
+	pauseEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{pauseEv})
+	if fg.lastEnabled == nil || *fg.lastEnabled != false {
+		t.Fatalf("expected SetBotEnabled(false)")
+	}
+
+	// Owner sends "เปิดบอท" -> calls SetBotEnabled(true)
+	resumeEv := textEvent("e-owner-3", "rt4", "เปิดบอท")
+	resumeEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{resumeEv})
+	if fg.lastEnabled == nil || *fg.lastEnabled != true {
+		t.Fatalf("expected SetBotEnabled(true)")
+	}
+}

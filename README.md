@@ -88,18 +88,21 @@ docker compose up --build
 | `PORT` | No | `8080` | HTTP server listening port |
 | `MONGO_URI` | No | *(in-memory)* | Enables MongoDB persistence when set |
 | `REDIS_ADDR` | No | *(in-memory)* | Enables Redis atomic deduplication when set |
-| `LINE_DEFAULT_USER_ID` | No | — | Default LINE `userId` (`U...`) for proactive `/api/notify` pushes |
+| `LINE_DEFAULT_USER_ID` | No | — | Default LINE `userId` (`U...`) for proactive `/api/notify` pushes & owner-only Gold bot commands |
 | `NOTIFY_API_KEY` | No | — | Shared secret required in `X-Notify-Key` header for `POST /api/notify` |
+| `GOLD_API_BASE_URL` | No | — | Enables 2-way LINE commands (`พอร์ต`, `หยุดบอท`, `เปิดบอท`) against [`gold-quant-terminal`](https://github.com/jirasinn/gold-quant-terminal) |
 
 ---
 
 ## Behavior Summary
 
 - Sends `POST /webhook` with valid `X-Line-Signature` → returns `200 OK` immediately.
-- User sends any text → replies `You said: <text>`.
-- User sends `card`, `flex`, or `การ์ด` → replies with a structured **LINE Flex Message card**.
+- User sends `พอร์ต` / `status` → queries `gold-quant-terminal` and replies with a live **Portfolio & R1 Flex Card** (restricted to `LINE_DEFAULT_USER_ID` when set).
+- User sends `หยุดบอท` / `pause` or `เปิดบอท` / `resume` → toggles automated trading on `gold-quant-terminal` and replies with a confirmation Flex Card.
+- User sends `help` / `คำสั่ง` → replies with the command menu Flex Card.
+- User sends `card`, `flex`, or `การ์ด` → replies with a demo **LINE Flex Message card**.
 - User sends `myid` or `ไอดี` → replies with their exact LINE `userId` (`U...`) for Push API setup.
-- Upstream service calls `POST /api/notify` (e.g., [`gold-quant-terminal`](https://github.com/jirasinn/gold-quant-terminal)) → pushes a color-coded **LINE Flex Alert Card** via `POST /v2/bot/message/push`.
+- Upstream service calls `POST /api/notify` → pushes a color-coded **LINE Flex Alert Card** via `POST /v2/bot/message/push`.
 - Invalid/missing/tampered signature → `401 Unauthorized` (event ignored).
 - Payload > 1 MiB → `413 Payload Too Large`; non-POST → `405 Method Not Allowed`.
 - Duplicate `webhookEventId` redelivery → acknowledged cleanly without replying twice.

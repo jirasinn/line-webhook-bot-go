@@ -38,9 +38,18 @@ type Store interface {
 	SaveMessage(ctx context.Context, rec MessageRecord) error
 }
 
-// Config holds the demo card settings.
+// GoldController lets the LINE bot query and pause/resume gold-quant-terminal.
+// Optional: leave nil when running the LINE webhook bot standalone.
+type GoldController interface {
+	GetPortfolioCard(ctx context.Context) (line.FlexMessage, error)
+	SetBotEnabled(ctx context.Context, enabled bool) (line.FlexMessage, error)
+}
+
+// Config holds the demo card and optional Gold Quant Bot integration settings.
 type Config struct {
-	CardButtonURL string // https URL the Flex card's button opens
+	CardButtonURL string         // https URL the Flex card's button opens
+	Gold          GoldController // optional 2-way client to gold-quant-terminal
+	OwnerUserID   string         // if set, restricts Gold bot commands to this LINE userId
 }
 
 // Bot handles LINE events.
@@ -97,16 +106,27 @@ func (b *Bot) handleEvent(ctx context.Context, ev line.Event) {
 	}
 
 	// 4. Reply. We log event IDs, never message text (it may be personal data).
-	if err := b.replier.Reply(ctx, ev.ReplyToken, b.buildReply(ev.Message.Text, ev.Source.UserID)); err != nil {
+	if err := b.replier.Reply(ctx, ev.ReplyToken, b.buildReply(ctx, ev.Message.Text, ev.Source.UserID)); err != nil {
 		b.log.Error("reply failed", "event_id", ev.WebhookEventID, "err", err)
 	}
 }
 
-// buildReply: "card"/"flex"/"การ์ด" returns the Flex card,
-// "myid"/"ไอดี" returns the sender's LINE User ID for Push API configuration,
-// and anything else is echoed back as plain text.
-func (b *Bot) buildReply(text, userID string) any {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+func (b *Bot) isAuthorizedOwner(userID string) bool {
+	owner := strings.TrimSpace(b.cfg.OwnerUserID)
+	return owner == "" || owner == strings.TrimSpace(userID)
+}
+
+// buildReply routes LINE chat commands:
+//   - "พอร์ต" / "status" / "port"      -> Live Gold Quant portfolio Flex Card
+//   - "หยุดบอท" / "pause" / "stop"      -> Pause automated trading on Gold Quant Bot
+//   - "เปิดบอท" / "resume" / "start"    -> Resume automated trading on Gold Quant Bot
+//   - "help" / "คำสั่ง"                 -> Command menu Flex Card
+//   - "myid" / "ไอดี"                   -> Reply with sender's LINE User ID
+//   - "card" / "flex" / "การ์ด"         -> Demo Flex card
+//   - anything else                     -> Echo back as plain text
+func (b *Bot) buildReply(ctx context.Context, text, userID string) any {
+	cmd := strings.ToLower(strings.TrimSpace(text))
+	switch cmd {
 	case "card", "flex", "การ์ด":
 		return line.NewInfoCard(line.InfoCard{
 			Label:       "DEMO",
@@ -120,6 +140,58 @@ func (b *Bot) buildReply(text, userID string) any {
 			return line.NewTextMessage("ไม่พบ LINE User ID จากแชทนี้ (ลองทักในแชทส่วนตัว 1:1 กับบอท)")
 		}
 		return line.NewTextMessage("LINE User ID ของคุณคือ:\n" + userID)
+	case "help", "คำสั่ง":
+		return line.NewAlertCard(line.AlertCard{
+			Event:       "COMMANDS",
+			Title:       "คำสั่งควบคุม Gold Quant Bot",
+			Description: "พิมพ์คำสั่งด้านล่างเพื่อดูยอดหรือคุมบอทจาก LINE ได้ทันที",
+			Color:       "blue",
+			Fields: []line.AlertField{
+				{Name: "พอร์ต / status", Value: "ดูยอดตู้เซฟ พอร์ตบอท และแนว R1 สด"},
+				{Name: "หยุดบอท / pause", Value: "หยุดเปิดไม้ใหม่อัตโนมัติชั่วคราว"},
+				{Name: "เปิดบอท / resume", Value: "เปิดการทำงานบอทอัตโนมัติใหม่"},
+				{Name: "myid / ไอดี", Value: "ดู LINE User ID ของคุณ"},
+			},
+		})
+	case "พอร์ต", "status", "port":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ GOLD_API_BASE_URL ใน .env ของ Go Bot")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		card, err := b.cfg.Gold.GetPortfolioCard(ctx)
+		if err != nil {
+			b.log.Error("gold status fetch failed", "err", err)
+			return line.NewTextMessage("ดึงข้อมูลจาก Gold Quant Bot ไม่สำเร็จ (ตรวจสอบว่าเซิร์ฟเวอร์ NestJS เปิดอยู่)")
+		}
+		return card
+	case "หยุดบอท", "pause", "stop":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ GOLD_API_BASE_URL ใน .env ของ Go Bot")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		card, err := b.cfg.Gold.SetBotEnabled(ctx, false)
+		if err != nil {
+			b.log.Error("gold pause failed", "err", err)
+			return line.NewTextMessage("สั่งหยุดบอทไม่สำเร็จ กรุณาลองใหม่")
+		}
+		return card
+	case "เปิดบอท", "resume", "start":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ GOLD_API_BASE_URL ใน .env ของ Go Bot")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		card, err := b.cfg.Gold.SetBotEnabled(ctx, true)
+		if err != nil {
+			b.log.Error("gold resume failed", "err", err)
+			return line.NewTextMessage("สั่งเปิดบอทไม่สำเร็จ กรุณาลองใหม่")
+		}
+		return card
 	default:
 		return line.NewTextMessage("You said: " + truncate(text, maxEchoRunes))
 	}
