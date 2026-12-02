@@ -41,6 +41,45 @@ type replyRequest struct {
 	Messages   []any  `json:"messages"`
 }
 
+type pushRequest struct {
+	To       string `json:"to"`
+	Messages []any  `json:"messages"`
+}
+
+// Push proactively delivers messages to a LINE userId, groupId, or roomId.
+func (c *Client) Push(ctx context.Context, to string, messages ...any) error {
+	if to == "" {
+		return errors.New("line: empty push target (to)")
+	}
+	if len(messages) == 0 || len(messages) > maxMessagesPerReply {
+		return fmt.Errorf("line: need 1..%d messages, got %d", maxMessagesPerReply, len(messages))
+	}
+
+	body, err := json.Marshal(pushRequest{To: to, Messages: messages})
+	if err != nil {
+		return fmt.Errorf("line: marshal push: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v2/bot/message/push", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("line: build push request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("line: send push: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("line: push returned status %d: %s", resp.StatusCode, snippet)
+	}
+	return nil
+}
+
 // Reply answers an event using its one-time reply token.
 // Reply tokens expire quickly and can only be used once, so call this promptly.
 func (c *Client) Reply(ctx context.Context, replyToken string, messages ...any) error {

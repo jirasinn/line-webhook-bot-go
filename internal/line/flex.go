@@ -39,7 +39,16 @@ type Text struct {
 	Weight string `json:"weight,omitempty"`
 	Size   string `json:"size,omitempty"`
 	Color  string `json:"color,omitempty"`
+	Align  string `json:"align,omitempty"`
+	Flex   int    `json:"flex,omitempty"`
 	Wrap   bool   `json:"wrap,omitempty"`
+}
+
+// Separator draws a thin divider line inside a Flex box.
+type Separator struct {
+	Type   string `json:"type"` // always "separator"
+	Margin string `json:"margin,omitempty"`
+	Color  string `json:"color,omitempty"`
 }
 
 // Button is a tappable button.
@@ -106,6 +115,88 @@ func NewInfoCard(c InfoCard) FlexMessage {
 		Type:     "flex",
 		AltText:  truncateRunes(c.Title+" — "+c.Description, maxAltTextRunes),
 		Contents: bubble,
+	}
+}
+
+// AlertField is one key-value metric row inside an AlertCard.
+type AlertField struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// AlertCard renders a structured notification bubble (used for trading/system alerts).
+type AlertCard struct {
+	Event       string       `json:"event"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Color       string       `json:"color"` // "good" | "gold" | "bad" | "blue" or hex
+	Fields      []AlertField `json:"fields"`
+}
+
+func resolveAlertColor(c string) string {
+	switch c {
+	case "good":
+		return "#2D7A57"
+	case "gold":
+		return "#A8760C"
+	case "bad":
+		return "#B4442F"
+	case "blue":
+		return "#3A5A8C"
+	default:
+		if len(c) == 7 && c[0] == '#' {
+			return c
+		}
+		return "#2D7A57"
+	}
+}
+
+// NewAlertCard builds a clean Flex Bubble Card with structured key-value fields.
+func NewAlertCard(c AlertCard) FlexMessage {
+	accent := resolveAlertColor(c.Color)
+	label := c.Event
+	if label == "" {
+		label = "ALERT"
+	}
+
+	contents := []any{
+		Text{Type: "text", Text: "GOLD QUANT BOT · " + label, Weight: "bold", Size: "xs", Color: accent},
+		Text{Type: "text", Text: c.Title, Weight: "bold", Size: "lg", Color: "#1D1F22", Wrap: true},
+	}
+	if c.Description != "" {
+		contents = append(contents, Text{Type: "text", Text: c.Description, Size: "sm", Color: "#5D6166", Wrap: true})
+	}
+	if len(c.Fields) > 0 {
+		contents = append(contents, Separator{Type: "separator", Margin: "md", Color: "#DDDCD5"})
+		for _, f := range c.Fields {
+			contents = append(contents, Box{
+				Type:    "box",
+				Layout:  "horizontal",
+				Spacing: "sm",
+				Contents: []any{
+					Text{Type: "text", Text: f.Name, Size: "xs", Color: "#5D6166", Flex: 2, Wrap: true},
+					Text{Type: "text", Text: f.Value, Size: "xs", Weight: "bold", Color: "#1D1F22", Align: "end", Flex: 3, Wrap: true},
+				},
+			})
+		}
+	}
+
+	alt := c.Title
+	if c.Description != "" {
+		alt += " — " + c.Description
+	}
+	return FlexMessage{
+		Type:    "flex",
+		AltText: truncateRunes(alt, maxAltTextRunes),
+		Contents: Bubble{
+			Type: "bubble",
+			Body: Box{
+				Type:     "box",
+				Layout:   "vertical",
+				Spacing:  "sm",
+				Contents: contents,
+			},
+		},
 	}
 }
 

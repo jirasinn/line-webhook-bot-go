@@ -97,14 +97,15 @@ func (b *Bot) handleEvent(ctx context.Context, ev line.Event) {
 	}
 
 	// 4. Reply. We log event IDs, never message text (it may be personal data).
-	if err := b.replier.Reply(ctx, ev.ReplyToken, b.buildReply(ev.Message.Text)); err != nil {
+	if err := b.replier.Reply(ctx, ev.ReplyToken, b.buildReply(ev.Message.Text, ev.Source.UserID)); err != nil {
 		b.log.Error("reply failed", "event_id", ev.WebhookEventID, "err", err)
 	}
 }
 
-// buildReply: the word "card" (or "flex", "การ์ด") returns the Flex card,
-// anything else is echoed back as plain text.
-func (b *Bot) buildReply(text string) any {
+// buildReply: "card"/"flex"/"การ์ด" returns the Flex card,
+// "myid"/"ไอดี" returns the sender's LINE User ID for Push API configuration,
+// and anything else is echoed back as plain text.
+func (b *Bot) buildReply(text, userID string) any {
 	switch strings.ToLower(strings.TrimSpace(text)) {
 	case "card", "flex", "การ์ด":
 		return line.NewInfoCard(line.InfoCard{
@@ -114,6 +115,11 @@ func (b *Bot) buildReply(text string) any {
 			ButtonLabel: "Open details",
 			ButtonURL:   b.cfg.CardButtonURL,
 		})
+	case "myid", "ไอดี":
+		if userID == "" {
+			return line.NewTextMessage("ไม่พบ LINE User ID จากแชทนี้ (ลองทักในแชทส่วนตัว 1:1 กับบอท)")
+		}
+		return line.NewTextMessage("LINE User ID ของคุณคือ:\n" + userID)
 	default:
 		return line.NewTextMessage("You said: " + truncate(text, maxEchoRunes))
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jirasinn/line-webhook-bot-go/internal/bot"
 	"github.com/jirasinn/line-webhook-bot-go/internal/line"
+	"github.com/jirasinn/line-webhook-bot-go/internal/notify"
 	"github.com/jirasinn/line-webhook-bot-go/internal/storage"
 	"github.com/jirasinn/line-webhook-bot-go/internal/webhook"
 )
@@ -75,11 +76,23 @@ func run(log *slog.Logger) error {
 		log.Info("dedupe: in-memory (set REDIS_ADDR to use Redis)")
 	}
 
-	b := bot.New(line.NewClient(token), deduper, store, bot.Config{CardButtonURL: cardURL}, log)
+	lineClient := line.NewClient(token)
+	if baseURL := os.Getenv("LINE_API_BASE_URL"); baseURL != "" {
+		lineClient.BaseURL = baseURL
+	}
+
+	b := bot.New(lineClient, deduper, store, bot.Config{CardButtonURL: cardURL}, log)
 	hook := webhook.NewHandler(secret, b, log)
+	notifier := notify.NewHandler(
+		lineClient,
+		os.Getenv("LINE_DEFAULT_USER_ID"),
+		os.Getenv("NOTIFY_API_KEY"),
+		log,
+	)
 
 	mux := http.NewServeMux()
 	mux.Handle("/webhook", hook)
+	mux.Handle("/api/notify", notifier)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

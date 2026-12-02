@@ -88,6 +88,8 @@ docker compose up --build
 | `PORT` | No | `8080` | HTTP server listening port |
 | `MONGO_URI` | No | *(in-memory)* | Enables MongoDB persistence when set |
 | `REDIS_ADDR` | No | *(in-memory)* | Enables Redis atomic deduplication when set |
+| `LINE_DEFAULT_USER_ID` | No | — | Default LINE `userId` (`U...`) for proactive `/api/notify` pushes |
+| `NOTIFY_API_KEY` | No | — | Shared secret required in `X-Notify-Key` header for `POST /api/notify` |
 
 ---
 
@@ -96,6 +98,8 @@ docker compose up --build
 - Sends `POST /webhook` with valid `X-Line-Signature` → returns `200 OK` immediately.
 - User sends any text → replies `You said: <text>`.
 - User sends `card`, `flex`, or `การ์ด` → replies with a structured **LINE Flex Message card**.
+- User sends `myid` or `ไอดี` → replies with their exact LINE `userId` (`U...`) for Push API setup.
+- Upstream service calls `POST /api/notify` (e.g., [`gold-quant-terminal`](https://github.com/jirasinn/gold-quant-terminal)) → pushes a color-coded **LINE Flex Alert Card** via `POST /v2/bot/message/push`.
 - Invalid/missing/tampered signature → `401 Unauthorized` (event ignored).
 - Payload > 1 MiB → `413 Payload Too Large`; non-POST → `405 Method Not Allowed`.
 - Duplicate `webhookEventId` redelivery → acknowledged cleanly without replying twice.
