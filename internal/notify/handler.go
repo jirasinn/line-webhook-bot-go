@@ -41,7 +41,8 @@ type Handler struct {
 }
 
 // NewHandler creates a push notification handler.
-// If apiKey is non-empty, callers must pass matching X-Notify-Key header.
+// Fail-closed: apiKey is REQUIRED; if apiKey is empty every request is rejected
+// with 503 Service Unavailable so /api/notify can never be accidentally exposed open.
 func NewHandler(pusher Pusher, defaultUserID, apiKey string, log *slog.Logger) *Handler {
 	return &Handler{
 		pusher:        pusher,
@@ -57,12 +58,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.apiKey != "" {
-		provided := strings.TrimSpace(r.Header.Get("X-Notify-Key"))
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(h.apiKey)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or missing X-Notify-Key"})
-			return
-		}
+	if h.apiKey == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "notify endpoint disabled: NOTIFY_API_KEY not configured"})
+		return
+	}
+
+	provided := strings.TrimSpace(r.Header.Get("X-Notify-Key"))
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(h.apiKey)) != 1 {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or missing X-Notify-Key"})
+		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxNotifyBodyBytes)

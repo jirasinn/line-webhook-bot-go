@@ -85,7 +85,9 @@ func run(log *slog.Logger) error {
 	defaultUserID := os.Getenv("LINE_DEFAULT_USER_ID")
 	var goldCtrl bot.GoldController
 	if goldBase := os.Getenv("GOLD_API_BASE_URL"); goldBase != "" {
-		goldCtrl = gold.NewClient(goldBase)
+		gc := gold.NewClient(goldBase)
+		gc.APIKey = os.Getenv("GOLD_API_KEY")
+		goldCtrl = gc
 		log.Info("2-way gold-quant-terminal control enabled", "url", goldBase)
 	}
 
@@ -95,34 +97,57 @@ func run(log *slog.Logger) error {
 		OwnerUserID:   defaultUserID,
 	}, log)
 	hook := webhook.NewHandler(secret, b, log)
-	notifier := notify.NewHandler(
-		lineClient,
-		defaultUserID,
-		os.Getenv("NOTIFY_API_KEY"),
-		log,
-	)
 
-	mux := http.NewServeMux()
-	mux.Handle("/webhook", hook)
-	mux.Handle("/api/notify", notifier)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	// Public mux (PORT, default 8080): serves ONLY LINE /webhook and /healthz.
+	// Internal /api/notify is intentionally NOT registered here so Cloudflare Tunnel
+	// or reverse proxies pointing at :8080 can never expose proactive push to the internet.
+	publicMux := http.NewServeMux()
+	publicMux.Handle("/webhook", hook)
+	publicMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	srv := &http.Server{
+	publicSrv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           mux,
+		Handler:           publicMux,
 		ReadHeaderTimeout: 5 * time.Second, // protects against slow-header attacks
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
-		log.Info("listening", "addr", srv.Addr)
-		errCh <- srv.ListenAndServe()
+		log.Info("public webhook server listening", "addr", publicSrv.Addr)
+		errCh <- publicSrv.ListenAndServe()
 	}()
+
+	// Internal-only notify server (NOTIFY_PORT, default 8081): fail-closed unless NOTIFY_API_KEY is set.
+	var notifySrv *http.Server
+	notifyKey := os.Getenv("NOTIFY_API_KEY")
+	if notifyKey != "" {
+		notifyPort := envOr("NOTIFY_PORT", "8081")
+		notifier := notify.NewHandler(lineClient, defaultUserID, notifyKey, log)
+		internalMux := http.NewServeMux()
+		internalMux.Handle("/api/notify", notifier)
+		internalMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		})
+		notifySrv = &http.Server{
+			Addr:              ":" + notifyPort,
+			Handler:           internalMux,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      10 * time.Second,
+		}
+		go func() {
+			log.Info("internal notify server listening", "addr", notifySrv.Addr)
+			errCh <- notifySrv.ListenAndServe()
+		}()
+	} else {
+		log.Info("internal /api/notify disabled (fail-closed: set NOTIFY_API_KEY to enable on NOTIFY_PORT)")
+	}
 
 	select {
 	case err := <-errCh:
@@ -134,7 +159,12 @@ func run(log *slog.Logger) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if notifySrv != nil {
+		if err := notifySrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("notify server shutdown error", "err", err)
+		}
+	}
+	if err := publicSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	hook.Wait() // let in-flight replies finish BEFORE the deferred DB closes run

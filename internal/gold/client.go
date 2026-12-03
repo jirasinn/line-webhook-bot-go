@@ -18,6 +18,9 @@ import (
 
 // Client talks to gold-quant-terminal's REST API.
 type Client struct {
+	// APIKey is sent as X-API-Key when configured (matches gold-quant-terminal API_KEY).
+	APIKey string
+
 	baseURL string
 	http    *http.Client
 }
@@ -156,6 +159,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if key := strings.TrimSpace(c.APIKey); key != "" {
+		req.Header.Set("X-API-Key", key)
 	}
 
 	resp, err := c.http.Do(req)

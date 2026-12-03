@@ -71,12 +71,30 @@ func TestHandlerPushSuccessAndAuth(t *testing.T) {
 	}
 }
 
+func TestHandlerFailClosedWhenAPIKeyEmpty(t *testing.T) {
+	fp := &fakePusher{}
+	h := NewHandler(fp, "U_DEFAULT_123", "", discardLogger())
+
+	raw := []byte(`{"title":"Should Be Blocked"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", bytes.NewReader(raw))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 fail-closed when apiKey is empty, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if fp.gotTo != "" {
+		t.Fatalf("expected pusher NOT to be called, got target %q", fp.gotTo)
+	}
+}
+
 func TestHandlerOverrideUserAndUpstreamFailure(t *testing.T) {
 	fp := &fakePusher{err: errors.New("line 400")}
-	h := NewHandler(fp, "", "", discardLogger())
+	h := NewHandler(fp, "", "internal-secret", discardLogger())
 
 	raw := []byte(`{"toUserId":"U_OVERRIDE","title":"Alert"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/notify", bytes.NewReader(raw))
+	req.Header.Set("X-Notify-Key", "internal-secret")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 
@@ -85,6 +103,38 @@ func TestHandlerOverrideUserAndUpstreamFailure(t *testing.T) {
 	}
 	if fp.gotTo != "U_OVERRIDE" {
 		t.Fatalf("expected override user U_OVERRIDE, got %q", fp.gotTo)
+	}
+}
+
+func TestHandlerValidationErrors(t *testing.T) {
+	h := NewHandler(&fakePusher{}, "", "secret", discardLogger())
+
+	// Method not allowed
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/notify", nil)
+	rrGet := httptest.NewRecorder()
+	h.ServeHTTP(rrGet, reqGet)
+	if rrGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rrGet.Code)
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"invalid json", `{not-json`},
+		{"missing target", `{"title":"Hello"}`},
+		{"missing title", `{"toUserId":"U123"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/notify", bytes.NewReader([]byte(tc.body)))
+			req.Header.Set("X-Notify-Key", "secret")
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+			}
+		})
 	}
 }
 

@@ -28,7 +28,9 @@ flowchart LR
 | **Webhook Security** | Raw body read (1 MiB cap) → HMAC-SHA256 + `hmac.Equal` **before** JSON decoding | Re-marshaling JSON alters bytes and breaks signatures; constant-time comparison prevents timing side-channels |
 | **Fast Ack & Resilience** | Return HTTP `200 OK` immediately after validation; process events asynchronously with `defer recover()` | Prevents LINE webhook timeouts and isolates panics from crashing the HTTP server |
 | **At-Least-Once Idempotency** | Deduplicate on `webhookEventId` (`Deduper` interface backed by Redis `SET NX EX` or in-memory TTL store) | Safely absorbs LINE redeliveries without sending duplicate replies |
-| **Clean Architecture & Testability** | `internal/bot` depends only on small interfaces (`Replier`, `Deduper`, `Store`) | Core business logic runs fast unit tests with zero network/DB dependencies; adapters swap cleanly via env vars |
+| **Fail-Closed Push Isolation** | Separate HTTP servers: public `PORT` (`:8080`) serves **only** `/webhook` & `/healthz`; internal `NOTIFY_PORT` (`:8081`) serves `/api/notify` and **refuses to start (503 fail-closed)** unless `NOTIFY_API_KEY` is configured | Exposing `:8080` through a Cloudflare Tunnel or reverse proxy can never leak proactive push endpoints to the public internet |
+| **Why Go for This Microservice** | Single static binary (~10 MB Distroless image), sub-millisecond HMAC validation, native goroutine concurrency + `WaitGroup` graceful drain | Decouples high-concurrency webhook edge traffic & LINE credentials cleanly from the NestJS quant engine |
+| **Clean Architecture & Testability** | `internal/bot` depends only on small interfaces (`Replier`, `Deduper`, `Store`, `GoldController`) | Core business logic runs fast unit tests with zero network/DB dependencies; adapters swap cleanly via env vars |
 | **Minimal Container Footprint** | Multi-stage Dockerfile (`golang:1.25` → `gcr.io/distroless/static-debian12:nonroot`) | Non-root runtime with minimal attack surface |
 
 ---
@@ -85,12 +87,14 @@ docker compose up --build
 | :--- | :---: | :--- | :--- |
 | `LINE_CHANNEL_SECRET` | Yes | — | Channel Secret from LINE Developers Console (used for HMAC-SHA256 verification) |
 | `LINE_CHANNEL_ACCESS_TOKEN` | Yes | — | Long-lived Channel Access Token for Reply API |
-| `PORT` | No | `8080` | HTTP server listening port |
+| `PORT` | No | `8080` | Public HTTP port serving `/webhook` and `/healthz` ONLY |
+| `NOTIFY_PORT` | No | `8081` | Internal-only HTTP port serving `POST /api/notify` (started only when `NOTIFY_API_KEY` is set) |
 | `MONGO_URI` | No | *(in-memory)* | Enables MongoDB persistence when set |
 | `REDIS_ADDR` | No | *(in-memory)* | Enables Redis atomic deduplication when set |
 | `LINE_DEFAULT_USER_ID` | No | — | Default LINE `userId` (`U...`) for proactive `/api/notify` pushes & owner-only Gold bot commands |
-| `NOTIFY_API_KEY` | No | — | Shared secret required in `X-Notify-Key` header for `POST /api/notify` |
+| `NOTIFY_API_KEY` | For push | *(disabled)* | **Fail-closed:** required in `X-Notify-Key` header for `POST /api/notify`; endpoint stays disabled (`503`) if empty |
 | `GOLD_API_BASE_URL` | No | — | Enables 2-way LINE commands (`พอร์ต`, `หยุดบอท`, `เปิดบอท`) against [`gold-quant-terminal`](https://github.com/jirasinn/gold-quant-terminal) |
+| `GOLD_API_KEY` | No | — | Optional `X-API-Key` sent to `gold-quant-terminal` when its `API_KEY` guard is enabled |
 
 ---
 
