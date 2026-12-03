@@ -66,3 +66,52 @@ func TestNewInfoCard_AltTextTruncatedOnRuneBoundary(t *testing.T) {
 		t.Fatal("altText is not valid UTF-8")
 	}
 }
+
+func TestNewAlertCard_ColorsFieldsAndTruncation(t *testing.T) {
+	cases := []struct {
+		color string
+		want  string
+	}{
+		{"good", "#2D7A57"},
+		{"gold", "#A8760C"},
+		{"bad", "#B4442F"},
+		{"blue", "#3A5A8C"},
+		{"#123456", "#123456"},
+		{"unknown", "#2D7A57"},
+	}
+	for _, tc := range cases {
+		if got := resolveAlertColor(tc.color); got != tc.want {
+			t.Errorf("resolveAlertColor(%q) = %q, want %q", tc.color, got, tc.want)
+		}
+	}
+
+	msg := NewAlertCard(AlertCard{
+		Event:       "",
+		Title:       "ปิดไม้ R1 LONG",
+		Description: strings.Repeat("ข", 500),
+		Color:       "good",
+		Fields: []AlertField{
+			{Name: "ตู้เซฟ", Value: "฿1,050.00"},
+			{Name: "พอร์ตบอท", Value: "฿1,050.00"},
+		},
+	})
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "flex" {
+		t.Errorf("type = %q, want flex", msg.Type)
+	}
+	if !strings.Contains(string(raw), "GOLD QUANT BOT · ALERT") {
+		t.Errorf("expected default ALERT label in %s", raw)
+	}
+	if !strings.Contains(string(raw), "฿1,050.00") {
+		t.Errorf("expected field values in %s", raw)
+	}
+	if n := utf8.RuneCountInString(msg.AltText); n != maxAltTextRunes {
+		t.Errorf("altText has %d runes, want %d", n, maxAltTextRunes)
+	}
+	if !utf8.ValidString(msg.AltText) {
+		t.Fatal("altText is not valid UTF-8")
+	}
+}
