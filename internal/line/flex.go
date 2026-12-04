@@ -1,13 +1,14 @@
 package line
 
-import "unicode/utf8"
+import (
+	"os"
+	"strings"
+	"unicode/utf8"
+)
 
 // Flex Message = a message whose layout you describe as JSON (boxes, text, buttons).
-// These structs are a small subset of the Flex schema: enough for a clean info card.
 // Reference: https://developers.line.biz/en/docs/messaging-api/using-flex-messages/
 
-// maxAltTextRunes: LINE requires altText (shown in notifications and chat list)
-// and limits its length. Check developers.line.biz for the current limit.
 const maxAltTextRunes = 400
 
 // FlexMessage is the outgoing message wrapper.
@@ -20,16 +21,20 @@ type FlexMessage struct {
 // Bubble is a single card.
 type Bubble struct {
 	Type   string `json:"type"` // always "bubble"
+	Header *Box   `json:"header,omitempty"`
 	Body   Box    `json:"body"`
 	Footer *Box   `json:"footer,omitempty"`
 }
 
 // Box lays out its children vertically or horizontally.
 type Box struct {
-	Type     string `json:"type"` // always "box"
-	Layout   string `json:"layout"`
-	Spacing  string `json:"spacing,omitempty"`
-	Contents []any  `json:"contents"`
+	Type            string `json:"type"` // always "box"
+	Layout          string `json:"layout"`
+	Spacing         string `json:"spacing,omitempty"`
+	Margin          string `json:"margin,omitempty"`
+	PaddingAll      string `json:"paddingAll,omitempty"`
+	BackgroundColor string `json:"backgroundColor,omitempty"`
+	Contents        []any  `json:"contents"`
 }
 
 // Text is a text element.
@@ -68,20 +73,19 @@ type URIAction struct {
 
 // InfoCard is the data for a simple notification-style card.
 type InfoCard struct {
-	Label       string // small coloured line on top, e.g. "ORDER UPDATE"
+	Label       string
 	Title       string
 	Description string
-	ButtonLabel string // leave empty for a card without a button
-	ButtonURL   string // must be a valid https URL when ButtonLabel is set
-	AccentColor string // hex like "#1DB446"; empty uses a default
+	ButtonLabel string
+	ButtonURL   string
+	AccentColor string
 }
 
-// NewInfoCard builds a Flex card from InfoCard. altText is derived from the
-// title and description so notifications still read well.
+// NewInfoCard builds a Flex card from InfoCard.
 func NewInfoCard(c InfoCard) FlexMessage {
 	accent := c.AccentColor
 	if accent == "" {
-		accent = "#1DB446"
+		accent = "#15803D"
 	}
 
 	body := Box{
@@ -124,8 +128,9 @@ type AlertField struct {
 	Value string `json:"value"`
 }
 
-// AlertCard renders a structured notification bubble (used for trading/system alerts).
+// AlertCard renders a structured notification bubble with coloured header + clean metric rows.
 type AlertCard struct {
+	Brand       string       `json:"brand,omitempty"`
 	Event       string       `json:"event"`
 	Title       string       `json:"title"`
 	Description string       `json:"description"`
@@ -136,49 +141,81 @@ type AlertCard struct {
 func resolveAlertColor(c string) string {
 	switch c {
 	case "good":
-		return "#2D7A57"
+		return "#15803D"
 	case "gold":
-		return "#A8760C"
+		return "#D97706"
 	case "bad":
-		return "#B4442F"
+		return "#BE123C"
 	case "blue":
-		return "#3A5A8C"
+		return "#1D4ED8"
 	default:
 		if len(c) == 7 && c[0] == '#' {
 			return c
 		}
-		return "#2D7A57"
+		return "#15803D"
 	}
 }
 
-// NewAlertCard builds a clean Flex Bubble Card with structured key-value fields.
+func resolveBrand(explicit string) string {
+	if b := strings.TrimSpace(explicit); b != "" {
+		return b
+	}
+	if env := strings.TrimSpace(os.Getenv("BOT_BRAND_NAME")); env != "" {
+		return env
+	}
+	return "BTC QUANT BOT"
+}
+
+// NewAlertCard builds a modern LINE Flex Bubble with a solid coloured header and clean metric rows.
 func NewAlertCard(c AlertCard) FlexMessage {
 	accent := resolveAlertColor(c.Color)
-	label := c.Event
+	brand := resolveBrand(c.Brand)
+	label := strings.TrimSpace(c.Event)
 	if label == "" {
 		label = "ALERT"
 	}
 
-	contents := []any{
-		Text{Type: "text", Text: "GOLD QUANT BOT · " + label, Weight: "bold", Size: "xs", Color: accent},
-		Text{Type: "text", Text: c.Title, Weight: "bold", Size: "lg", Color: "#1D1F22", Wrap: true},
+	header := &Box{
+		Type:            "box",
+		Layout:          "vertical",
+		Spacing:         "xs",
+		PaddingAll:      "14px",
+		BackgroundColor: accent,
+		Contents: []any{
+			Text{Type: "text", Text: brand + " · " + label, Weight: "bold", Size: "xxs", Color: "#E2E8F0"},
+			Text{Type: "text", Text: c.Title, Weight: "bold", Size: "md", Color: "#FFFFFF", Wrap: true},
+		},
 	}
+
+	var bodyContents []any
 	if c.Description != "" {
-		contents = append(contents, Text{Type: "text", Text: c.Description, Size: "sm", Color: "#5D6166", Wrap: true})
+		bodyContents = append(bodyContents, Text{
+			Type:  "text",
+			Text:  c.Description,
+			Size:  "sm",
+			Color: "#475569",
+			Wrap:  true,
+		})
 	}
 	if len(c.Fields) > 0 {
-		contents = append(contents, Separator{Type: "separator", Margin: "md", Color: "#DDDCD5"})
+		if len(bodyContents) > 0 {
+			bodyContents = append(bodyContents, Separator{Type: "separator", Margin: "md", Color: "#E2E8F0"})
+		}
 		for _, f := range c.Fields {
-			contents = append(contents, Box{
+			bodyContents = append(bodyContents, Box{
 				Type:    "box",
 				Layout:  "horizontal",
 				Spacing: "sm",
+				Margin:  "sm",
 				Contents: []any{
-					Text{Type: "text", Text: f.Name, Size: "xs", Color: "#5D6166", Flex: 2, Wrap: true},
-					Text{Type: "text", Text: f.Value, Size: "xs", Weight: "bold", Color: "#1D1F22", Align: "end", Flex: 3, Wrap: true},
+					Text{Type: "text", Text: f.Name, Size: "sm", Color: "#64748B", Flex: 2, Wrap: true},
+					Text{Type: "text", Text: f.Value, Size: "sm", Weight: "bold", Color: "#0F172A", Align: "end", Flex: 3, Wrap: true},
 				},
 			})
 		}
+	}
+	if len(bodyContents) == 0 {
+		bodyContents = append(bodyContents, Text{Type: "text", Text: "—", Size: "sm", Color: "#64748B"})
 	}
 
 	alt := c.Title
@@ -189,19 +226,20 @@ func NewAlertCard(c AlertCard) FlexMessage {
 		Type:    "flex",
 		AltText: truncateRunes(alt, maxAltTextRunes),
 		Contents: Bubble{
-			Type: "bubble",
+			Type:   "bubble",
+			Header: header,
 			Body: Box{
-				Type:     "box",
-				Layout:   "vertical",
-				Spacing:  "sm",
-				Contents: contents,
+				Type:       "box",
+				Layout:     "vertical",
+				Spacing:    "xs",
+				PaddingAll: "16px",
+				Contents:   bodyContents,
 			},
 		},
 	}
 }
 
-// truncateRunes cuts s to at most n characters without splitting a UTF-8
-// character (important for Thai text: cutting by bytes would corrupt it).
+// truncateRunes cuts s to at most n characters without splitting a UTF-8 character.
 func truncateRunes(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s

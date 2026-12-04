@@ -154,11 +154,11 @@ func TestHandler_RedeliveryRepliedOnce(t *testing.T) {
 	}
 }
 
-func TestHandler_CardKeywordSendsFlex(t *testing.T) {
+func TestHandler_HelpKeywordSendsFlex(t *testing.T) {
 	h, fl := newFixture(t)
 
-	body := strings.Replace(textBody, `"text":"hello"`, `"text":"card"`, 1)
-	body = strings.Replace(body, "evt-1", "evt-card", 1)
+	body := strings.Replace(textBody, `"text":"hello"`, `"text":"help"`, 1)
+	body = strings.Replace(body, "evt-1", "evt-help", 1)
 	signed(h, body)
 	h.Wait()
 

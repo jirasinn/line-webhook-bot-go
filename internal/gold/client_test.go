@@ -15,16 +15,16 @@ func TestClientGetPortfolioCardAndToggleBot(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/trading/account":
-			_, _ = w.Write([]byte(`{"account":{"vaultBalanceThb":"1057.66","botEquityThb":"1032.65","totalEquityThb":"2090.31","skimTargetThb":"1075.00","skimProgressPct":"42.0","skimMode":"HYBRID_50_50","currentDrawdownPct":"1.20","maxDrawdownPct":"15.0","botEnabled":true,"circuitBreakerTripped":false},"openPositions":[{}]}`))
+			_, _ = w.Write([]byte(`{"account":{"vaultBalanceThb":"1000.00","botEquityThb":"2050.00","totalEquityThb":"3050.00","skimTargetThb":"2100.00","skimProgressPct":"50.0","skimMode":"HYBRID_50_50","currentDrawdownPct":"1.20","maxDrawdownPct":"18.0","botEnabled":true,"circuitBreakerTripped":false,"strategyTimeframe":"4h"},"openPositions":[{}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/trading/bot/status":
-			_, _ = w.Write([]byte(`{"macro":{"regime":"BULL"},"r1":{"state":"WATCHING","buyLevel":3700,"sellLevel":3600}}`))
+			_, _ = w.Write([]byte(`{"strategyTimeframe":"4h","plainStatusTh":"โหมด 4 ชม. · เทรนด์ใหญ่ขาลง · รอแท่งใหม่ 23:00 น.","macro":{"regime":"BEAR"},"turtle":{"state":"WATCHING","donchianHigh20":61500,"donchianLow20":50855}}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/trading/bot/config":
 			var body struct {
 				BotEnabled bool `json:"botEnabled"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			patchedEnabled = &body.BotEnabled
-			_, _ = w.Write([]byte(`{"account":{"vaultBalanceThb":"1057.66","botEquityThb":"1032.65","totalEquityThb":"2090.31","botEnabled":false}}`))
+			_, _ = w.Write([]byte(`{"account":{"vaultBalanceThb":"1000.00","botEquityThb":"2050.00","totalEquityThb":"3050.00","botEnabled":false}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -37,8 +37,9 @@ func TestClientGetPortfolioCardAndToggleBot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPortfolioCard failed: %v", err)
 	}
-	if card.Type != "flex" || !strings.Contains(card.AltText, "2090.31") {
-		t.Fatalf("unexpected portfolio flex card: %#v", card)
+	raw, _ := json.Marshal(card)
+	if card.Type != "flex" || !strings.Contains(string(raw), "3050.00") || !strings.Contains(string(raw), "$61500 / $50855") {
+		t.Fatalf("unexpected portfolio flex card: %s", raw)
 	}
 
 	pauseCard, err := c.SetBotEnabled(context.Background(), false)

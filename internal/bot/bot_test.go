@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func textEvent(id, token, text string) line.Event {
 	}
 }
 
-func TestBot_EchoesText(t *testing.T) {
+func TestBot_UnknownTextRepliesWithHelpfulHint(t *testing.T) {
 	r := &fakeReplier{}
 	store := NewMemoryStore()
 	b := newTestBot(r, store)
@@ -73,8 +74,8 @@ func TestBot_EchoesText(t *testing.T) {
 		t.Fatalf("replies = %d, want 1", len(r.messages))
 	}
 	got, ok := r.messages[0][0].(line.TextMessage)
-	if !ok || got.Text != "You said: hello" {
-		t.Fatalf("reply = %#v", r.messages[0][0])
+	if !ok || !strings.Contains(got.Text, "พอร์ต") {
+		t.Fatalf("reply = %#v, want Thai command hint", r.messages[0][0])
 	}
 	if r.tokens[0] != "rt1" {
 		t.Errorf("reply token = %q", r.tokens[0])
@@ -84,8 +85,8 @@ func TestBot_EchoesText(t *testing.T) {
 	}
 }
 
-func TestBot_CardKeywordsReplyWithFlex(t *testing.T) {
-	for _, kw := range []string{"card", "  CARD ", "flex", "การ์ด"} {
+func TestBot_HelpKeywordsReplyWithFlexMenu(t *testing.T) {
+	for _, kw := range []string{"help", "  คำสั่ง ", "เมนู"} {
 		t.Run(kw, func(t *testing.T) {
 			r := &fakeReplier{}
 			b := newTestBot(r, NewMemoryStore())
@@ -167,7 +168,6 @@ func TestBot_EventWithoutIDIsNotDeduped(t *testing.T) {
 	}
 }
 
-
 type fakeGold struct {
 	lastEnabled *bool
 }
@@ -190,7 +190,6 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 		OwnerUserID: "U_OWNER",
 	}, log)
 
-	// Stranger tries "พอร์ต" -> blocked
 	strangerEv := textEvent("e-stranger", "rt1", "พอร์ต")
 	strangerEv.Source.UserID = "U_STRANGER"
 	b.HandleEvents(context.Background(), []line.Event{strangerEv})
@@ -201,7 +200,6 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 		t.Fatalf("expected plain text rejection for stranger, got %#v", r.messages[0][0])
 	}
 
-	// Owner sends "พอร์ต" -> Flex card
 	ownerEv := textEvent("e-owner-1", "rt2", "พอร์ต")
 	ownerEv.Source.UserID = "U_OWNER"
 	b.HandleEvents(context.Background(), []line.Event{ownerEv})
@@ -209,7 +207,6 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 		t.Fatalf("expected FlexMessage for owner status, got %#v", r.messages[1][0])
 	}
 
-	// Owner sends "หยุดบอท" -> calls SetBotEnabled(false)
 	pauseEv := textEvent("e-owner-2", "rt3", "หยุดบอท")
 	pauseEv.Source.UserID = "U_OWNER"
 	b.HandleEvents(context.Background(), []line.Event{pauseEv})
@@ -217,7 +214,6 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 		t.Fatalf("expected SetBotEnabled(false)")
 	}
 
-	// Owner sends "เปิดบอท" -> calls SetBotEnabled(true)
 	resumeEv := textEvent("e-owner-3", "rt4", "เปิดบอท")
 	resumeEv.Source.UserID = "U_OWNER"
 	b.HandleEvents(context.Background(), []line.Event{resumeEv})

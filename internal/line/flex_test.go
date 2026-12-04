@@ -21,7 +21,6 @@ func TestNewInfoCard_JSONShape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Decode into a generic map so the test checks the real JSON LINE would receive.
 	var got map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
@@ -56,7 +55,6 @@ func TestNewInfoCard_NoButtonMeansNoFooter(t *testing.T) {
 }
 
 func TestNewInfoCard_AltTextTruncatedOnRuneBoundary(t *testing.T) {
-	// Thai characters are 3 bytes each in UTF-8; cutting by bytes would corrupt them.
 	msg := NewInfoCard(InfoCard{Title: "หัวข้อ", Description: strings.Repeat("ก", 1000)})
 
 	if n := utf8.RuneCountInString(msg.AltText); n != maxAltTextRunes {
@@ -67,17 +65,17 @@ func TestNewInfoCard_AltTextTruncatedOnRuneBoundary(t *testing.T) {
 	}
 }
 
-func TestNewAlertCard_ColorsFieldsAndTruncation(t *testing.T) {
+func TestNewAlertCard_HeaderColorsBrandAndTruncation(t *testing.T) {
 	cases := []struct {
 		color string
 		want  string
 	}{
-		{"good", "#2D7A57"},
-		{"gold", "#A8760C"},
-		{"bad", "#B4442F"},
-		{"blue", "#3A5A8C"},
+		{"good", "#15803D"},
+		{"gold", "#D97706"},
+		{"bad", "#BE123C"},
+		{"blue", "#1D4ED8"},
 		{"#123456", "#123456"},
-		{"unknown", "#2D7A57"},
+		{"unknown", "#15803D"},
 	}
 	for _, tc := range cases {
 		if got := resolveAlertColor(tc.color); got != tc.want {
@@ -85,14 +83,16 @@ func TestNewAlertCard_ColorsFieldsAndTruncation(t *testing.T) {
 		}
 	}
 
+	t.Setenv("BOT_BRAND_NAME", "CUSTOM BTC BOT")
+
 	msg := NewAlertCard(AlertCard{
 		Event:       "",
-		Title:       "ปิดไม้ R1 LONG",
+		Title:       "ปิดไม้ BTC LONG",
 		Description: strings.Repeat("ข", 500),
 		Color:       "good",
 		Fields: []AlertField{
 			{Name: "ตู้เซฟ", Value: "฿1,050.00"},
-			{Name: "พอร์ตบอท", Value: "฿1,050.00"},
+			{Name: "พอร์ตบอท", Value: "฿2,050.00"},
 		},
 	})
 	raw, err := json.Marshal(msg)
@@ -102,8 +102,11 @@ func TestNewAlertCard_ColorsFieldsAndTruncation(t *testing.T) {
 	if msg.Type != "flex" {
 		t.Errorf("type = %q, want flex", msg.Type)
 	}
-	if !strings.Contains(string(raw), "GOLD QUANT BOT · ALERT") {
-		t.Errorf("expected default ALERT label in %s", raw)
+	if msg.Contents.Header == nil || msg.Contents.Header.BackgroundColor != "#15803D" {
+		t.Fatalf("expected coloured header box, got %#v", msg.Contents.Header)
+	}
+	if !strings.Contains(string(raw), "CUSTOM BTC BOT · ALERT") {
+		t.Errorf("expected custom brand ALERT label in %s", raw)
 	}
 	if !strings.Contains(string(raw), "฿1,050.00") {
 		t.Errorf("expected field values in %s", raw)
