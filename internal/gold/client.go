@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jirasinn/line-webhook-bot-go/internal/line"
@@ -45,7 +46,9 @@ type accountResponse struct {
 		CircuitBreakerTripped bool   `json:"circuitBreakerTripped"`
 		StrategyTimeframe     string `json:"strategyTimeframe"`
 	} `json:"account"`
-	OpenPositions []any `json:"openPositions"`
+	OpenPositions []struct {
+		IsSimulated bool `json:"isSimulated"`
+	} `json:"openPositions"`
 }
 
 type botStatusResponse struct {
@@ -66,15 +69,30 @@ type botStatusResponse struct {
 	} `json:"r1"`
 }
 
-// GetPortfolioCard fetches live Dual-Wallet & Turtle status and renders a clean LINE Flex Card.
+// GetPortfolioCard fetches live Dual-Wallet & Turtle status concurrently and renders a clean LINE Flex Card.
 func (c *Client) GetPortfolioCard(ctx context.Context) (line.FlexMessage, error) {
-	var acc accountResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/trading/account", nil, &acc); err != nil {
-		return line.FlexMessage{}, err
-	}
+	var (
+		acc       accountResponse
+		accErr    error
+		status    botStatusResponse
+		statusErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		accErr = c.doJSON(ctx, http.MethodGet, "/api/trading/account", nil, &acc)
+	}()
+	go func() {
+		defer wg.Done()
+		statusErr = c.doJSON(ctx, http.MethodGet, "/api/trading/bot/status", nil, &status)
+	}()
+	wg.Wait()
 
-	var status botStatusResponse
-	_ = c.doJSON(ctx, http.MethodGet, "/api/trading/bot/status", nil, &status)
+	if accErr != nil {
+		return line.FlexMessage{}, accErr
+	}
+	_ = statusErr // Card degrades gracefully using account fields if status endpoint briefly fails
 
 	a := acc.Account
 	botState := "เปิดทำงาน (ON)"
@@ -122,6 +140,13 @@ func (c *Client) GetPortfolioCard(ctx context.Context) (line.FlexMessage, error)
 		desc = fmt.Sprintf("เงินรวม 2 กระเป๋า ฿%s · โหมด %s", a.TotalEquityThb, tf)
 	}
 
+	liveOpenCount := 0
+	for _, p := range acc.OpenPositions {
+		if !p.IsSimulated {
+			liveOpenCount++
+		}
+	}
+
 	return line.NewAlertCard(line.AlertCard{
 		Event:       "PORTFOLIO",
 		Title:       "สถานะพอร์ต · " + botState,
@@ -134,7 +159,7 @@ func (c *Client) GetPortfolioCard(ctx context.Context) (line.FlexMessage, error)
 			{Name: "กรอบเข้า ซื้อ / ขาย", Value: levelsText},
 			{Name: "เป้าตัดกำไร", Value: fmt.Sprintf("฿%s (%s%%)", a.SkimTargetThb, a.SkimProgressPct)},
 			{Name: "Drawdown", Value: fmt.Sprintf("%s%% / %s%%", a.CurrentDrawdownPct, a.MaxDrawdownPct)},
-			{Name: "ไม้ที่เปิดอยู่", Value: fmt.Sprintf("%d ไม้", len(acc.OpenPositions))},
+			{Name: "ไม้ที่เปิดอยู่", Value: fmt.Sprintf("%d ไม้", liveOpenCount)},
 		},
 	}), nil
 }

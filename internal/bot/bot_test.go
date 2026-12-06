@@ -221,3 +221,40 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 		t.Fatalf("expected SetBotEnabled(true)")
 	}
 }
+
+func TestBot_EmptyOwnerIDFailsClosed(t *testing.T) {
+	r := &fakeReplier{}
+	fg := &fakeGold{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := New(r, NewMemoryDeduper(time.Hour), NewMemoryStore(), Config{
+		Gold:        fg,
+		OwnerUserID: "",
+	}, log)
+
+	ev := textEvent("e-no-owner", "rt1", "หยุดบอท")
+	b.HandleEvents(context.Background(), []line.Event{ev})
+	if fg.lastEnabled != nil {
+		t.Fatalf("expected fail-closed when OwnerUserID is empty, but SetBotEnabled was called")
+	}
+	if len(r.messages) != 1 {
+		t.Fatalf("expected 1 reply, got %d", len(r.messages))
+	}
+	if _, ok := r.messages[0][0].(line.TextMessage); !ok {
+		t.Fatalf("expected plain text denial when OwnerUserID is empty, got %#v", r.messages[0][0])
+	}
+}
+
+func TestMemoryStore_CapsAtMaxMessages(t *testing.T) {
+	s := NewMemoryStore()
+	for i := 0; i < 250; i++ {
+		_ = s.SaveMessage(context.Background(), MessageRecord{
+			UserID: "U1",
+			Text:   string(rune('a' + (i % 26))),
+			At:     time.Now(),
+		})
+	}
+	msgs := s.Messages()
+	if len(msgs) != maxMemoryStoreMessages {
+		t.Fatalf("len(msgs) = %d, want %d", len(msgs), maxMemoryStoreMessages)
+	}
+}

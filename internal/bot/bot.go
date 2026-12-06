@@ -94,7 +94,7 @@ func (b *Bot) handleEvent(ctx context.Context, ev line.Event) {
 
 func (b *Bot) isAuthorizedOwner(userID string) bool {
 	owner := strings.TrimSpace(b.cfg.OwnerUserID)
-	return owner == "" || owner == strings.TrimSpace(userID)
+	return owner != "" && owner == strings.TrimSpace(userID)
 }
 
 // buildReply routes clean 2-way LINE commands:

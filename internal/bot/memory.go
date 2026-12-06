@@ -52,8 +52,10 @@ func (d *MemoryDeduper) purgeLocked(now time.Time) {
 	}
 }
 
+const maxMemoryStoreMessages = 200
+
 // MemoryStore is an in-process Store, useful for the demo and for tests.
-// It keeps everything in RAM and is lost on restart.
+// It keeps at most maxMemoryStoreMessages in RAM and is lost on restart.
 type MemoryStore struct {
 	mu   sync.Mutex
 	msgs []MessageRecord
@@ -62,11 +64,16 @@ type MemoryStore struct {
 // NewMemoryStore creates an empty MemoryStore.
 func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
 
-// SaveMessage implements Store.
+// SaveMessage implements Store, capping retained records to avoid unbounded RAM growth.
 func (s *MemoryStore) SaveMessage(_ context.Context, rec MessageRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.msgs = append(s.msgs, rec)
+	if len(s.msgs) > maxMemoryStoreMessages {
+		trimmed := make([]MessageRecord, maxMemoryStoreMessages)
+		copy(trimmed, s.msgs[len(s.msgs)-maxMemoryStoreMessages:])
+		s.msgs = trimmed
+	}
 	return nil
 }
 
