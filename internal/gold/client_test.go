@@ -53,3 +53,40 @@ func TestClientGetPortfolioCardAndToggleBot(t *testing.T) {
 		t.Fatalf("expected Thai pause confirmation, got %q", pauseCard.AltText)
 	}
 }
+
+func TestClientTriggerKillSwitch(t *testing.T) {
+	var gotBody struct {
+		Reason  string `json:"reason"`
+		Flatten bool   `json:"flatten"`
+	}
+	var gotAPIKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/trading/execution/kill-switch" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		gotAPIKey = r.Header.Get("X-API-Key")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"mode":"BINANCE_TESTNET","canceledOrders":2,"closedPositions":1,"reason":"Emergency Kill Switch via LINE (/kill flatten)"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	c.APIKey = "test-secret"
+
+	card, err := c.TriggerKillSwitch(context.Background(), "Emergency Kill Switch via LINE (/kill flatten)", true)
+	if err != nil {
+		t.Fatalf("TriggerKillSwitch failed: %v", err)
+	}
+	if gotAPIKey != "test-secret" {
+		t.Fatalf("X-API-Key = %q, want test-secret", gotAPIKey)
+	}
+	if !gotBody.Flatten || !strings.Contains(gotBody.Reason, "/kill flatten") {
+		t.Fatalf("unexpected request body: %+v", gotBody)
+	}
+	raw, _ := json.Marshal(card)
+	if card.Type != "flex" || !strings.Contains(string(raw), "BINANCE_TESTNET") || !strings.Contains(string(raw), "2 ออเดอร์") || !strings.Contains(string(raw), "1 ไม้") {
+		t.Fatalf("unexpected kill switch flex card: %s", raw)
+	}
+}

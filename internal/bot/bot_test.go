@@ -170,6 +170,9 @@ func TestBot_EventWithoutIDIsNotDeduped(t *testing.T) {
 
 type fakeGold struct {
 	lastEnabled *bool
+	killCalled  bool
+	killFlatten bool
+	killReason  string
 }
 
 func (f *fakeGold) GetPortfolioCard(context.Context) (line.FlexMessage, error) {
@@ -179,6 +182,13 @@ func (f *fakeGold) GetPortfolioCard(context.Context) (line.FlexMessage, error) {
 func (f *fakeGold) SetBotEnabled(_ context.Context, enabled bool) (line.FlexMessage, error) {
 	f.lastEnabled = &enabled
 	return line.NewAlertCard(line.AlertCard{Event: "BOT_CONTROL", Title: "Toggled"}), nil
+}
+
+func (f *fakeGold) TriggerKillSwitch(_ context.Context, reason string, flatten bool) (line.FlexMessage, error) {
+	f.killCalled = true
+	f.killReason = reason
+	f.killFlatten = flatten
+	return line.NewAlertCard(line.AlertCard{Event: "CIRCUIT_BREAKER", Title: "Killed"}), nil
 }
 
 func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
@@ -220,6 +230,20 @@ func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
 	if fg.lastEnabled == nil || *fg.lastEnabled != true {
 		t.Fatalf("expected SetBotEnabled(true)")
 	}
+
+	killEv := textEvent("e-owner-4", "rt5", "/kill")
+	killEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{killEv})
+	if !fg.killCalled || fg.killFlatten {
+		t.Fatalf("expected TriggerKillSwitch with flatten=false, got called=%v flatten=%v", fg.killCalled, fg.killFlatten)
+	}
+
+	killFlattenEv := textEvent("e-owner-5", "rt6", "/kill flatten")
+	killFlattenEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{killFlattenEv})
+	if !fg.killCalled || !fg.killFlatten {
+		t.Fatalf("expected TriggerKillSwitch with flatten=true, got called=%v flatten=%v", fg.killCalled, fg.killFlatten)
+	}
 }
 
 func TestBot_EmptyOwnerIDFailsClosed(t *testing.T) {
@@ -236,11 +260,19 @@ func TestBot_EmptyOwnerIDFailsClosed(t *testing.T) {
 	if fg.lastEnabled != nil {
 		t.Fatalf("expected fail-closed when OwnerUserID is empty, but SetBotEnabled was called")
 	}
-	if len(r.messages) != 1 {
-		t.Fatalf("expected 1 reply, got %d", len(r.messages))
+
+	killEv := textEvent("e-no-owner-kill", "rt2", "/kill")
+	b.HandleEvents(context.Background(), []line.Event{killEv})
+	if fg.killCalled {
+		t.Fatalf("expected fail-closed when OwnerUserID is empty, but TriggerKillSwitch was called")
 	}
-	if _, ok := r.messages[0][0].(line.TextMessage); !ok {
-		t.Fatalf("expected plain text denial when OwnerUserID is empty, got %#v", r.messages[0][0])
+	if len(r.messages) != 2 {
+		t.Fatalf("expected 2 replies, got %d", len(r.messages))
+	}
+	for i, msgs := range r.messages {
+		if _, ok := msgs[0].(line.TextMessage); !ok {
+			t.Fatalf("reply %d: expected plain text denial when OwnerUserID is empty, got %#v", i, msgs[0])
+		}
 	}
 }
 

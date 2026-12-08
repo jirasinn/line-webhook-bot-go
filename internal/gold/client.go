@@ -198,6 +198,48 @@ func (c *Client) SetBotEnabled(ctx context.Context, enabled bool) (line.FlexMess
 	}), nil
 }
 
+type killSwitchResponse struct {
+	Ok              bool   `json:"ok"`
+	Mode            string `json:"mode"`
+	CanceledOrders  int    `json:"canceledOrders"`
+	ClosedPositions int    `json:"closedPositions"`
+	Reason          string `json:"reason"`
+}
+
+// TriggerKillSwitch trips the emergency kill switch on the trading terminal,
+// cancels open exchange orders, and optionally flattens open live positions.
+func (c *Client) TriggerKillSwitch(ctx context.Context, reason string, flatten bool) (line.FlexMessage, error) {
+	var res killSwitchResponse
+	body := map[string]any{
+		"reason":  strings.TrimSpace(reason),
+		"flatten": flatten,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/trading/execution/kill-switch", body, &res); err != nil {
+		return line.FlexMessage{}, err
+	}
+
+	mode := strings.TrimSpace(res.Mode)
+	if mode == "" {
+		mode = "UNKNOWN"
+	}
+	desc := strings.TrimSpace(res.Reason)
+	if desc == "" {
+		desc = "ปิดบอทฉุกเฉินและยกเลิกออเดอร์ค้างบนกระดานแล้ว"
+	}
+
+	return line.NewAlertCard(line.AlertCard{
+		Event:       "CIRCUIT_BREAKER",
+		Title:       "🛑 Emergency Kill Switch ทำงานแล้ว",
+		Description: desc,
+		Color:       "bad",
+		Fields: []line.AlertField{
+			{Name: "โหมด", Value: mode},
+			{Name: "ยกเลิกออเดอร์ค้าง", Value: fmt.Sprintf("%d ออเดอร์", res.CanceledOrders)},
+			{Name: "ปิดไม้ที่เปิดอยู่", Value: fmt.Sprintf("%d ไม้", res.ClosedPositions)},
+		},
+	}), nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, dst any) error {
 	var reader io.Reader
 	if reqBody != nil {

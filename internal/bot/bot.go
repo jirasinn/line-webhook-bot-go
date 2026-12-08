@@ -32,10 +32,11 @@ type Store interface {
 	SaveMessage(ctx context.Context, rec MessageRecord) error
 }
 
-// GoldController lets the LINE bot query and pause/resume the trading terminal.
+// GoldController lets the LINE bot query and pause/resume/kill the trading terminal.
 type GoldController interface {
 	GetPortfolioCard(ctx context.Context) (line.FlexMessage, error)
 	SetBotEnabled(ctx context.Context, enabled bool) (line.FlexMessage, error)
+	TriggerKillSwitch(ctx context.Context, reason string, flatten bool) (line.FlexMessage, error)
 }
 
 // Config holds optional trading terminal integration settings.
@@ -101,6 +102,7 @@ func (b *Bot) isAuthorizedOwner(userID string) bool {
 //   - "พอร์ต" / "status" / "port"      -> Live portfolio & bot status Flex Card
 //   - "หยุดบอท" / "pause" / "stop"      -> Pause automated entries
 //   - "เปิดบอท" / "resume" / "start"    -> Resume automated entries
+//   - "/kill" / "kill" / "ฆ่าบอท"       -> Emergency kill switch (add "flatten" to close open positions)
 //   - "คำสั่ง" / "help" / "เมนู"         -> Clean command menu Flex Card
 //   - "myid" / "ไอดี"                   -> Silent utility to show LINE User ID
 //   - anything else                     -> Helpful 1-line Thai hint (no noisy echo)
@@ -122,6 +124,7 @@ func (b *Bot) buildReply(ctx context.Context, text, userID string) any {
 				{Name: "พอร์ต", Value: "ดูเงิน 2 กระเป๋า · สถานะบอท · กรอบเข้าซื้อ/ขาย"},
 				{Name: "หยุดบอท", Value: "พักการเปิดไม้ใหม่ชั่วคราว (SL ยังทำงานปกติ)"},
 				{Name: "เปิดบอท", Value: "ให้บอทกลับมาเฝ้ากราฟและเปิดไม้อัตโนมัติ"},
+				{Name: "/kill", Value: "หยุดฉุกเฉิน + ยกเลิกออเดอร์ค้าง (พิมพ์ '/kill flatten' เพื่อปิดไม้ทันที)"},
 				{Name: "คำสั่ง", Value: "แสดงเมนูคำสั่งนี้"},
 			},
 		})
@@ -162,6 +165,20 @@ func (b *Bot) buildReply(ctx context.Context, text, userID string) any {
 		if err != nil {
 			b.log.Error("bot resume failed", "err", err)
 			return line.NewTextMessage("สั่งเปิดบอทไม่สำเร็จ กรุณาลองใหม่")
+		}
+		return card
+	case "/kill", "kill", "kill-switch", "ฆ่าบอท", "/kill flatten", "kill flatten":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ API ของบอทในระบบ")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		flatten := strings.HasSuffix(cmd, "flatten")
+		card, err := b.cfg.Gold.TriggerKillSwitch(ctx, "Emergency Kill Switch via LINE ("+cmd+")", flatten)
+		if err != nil {
+			b.log.Error("kill switch failed", "err", err)
+			return line.NewTextMessage("สั่ง Emergency Kill Switch ไม่สำเร็จ กรุณาเช็กหน้าเว็บทันที")
 		}
 		return card
 	default:
