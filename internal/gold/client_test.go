@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientGetPortfolioCardAndToggleBot(t *testing.T) {
@@ -88,5 +89,39 @@ func TestClientTriggerKillSwitch(t *testing.T) {
 	raw, _ := json.Marshal(card)
 	if card.Type != "flex" || !strings.Contains(string(raw), "BINANCE_TESTNET") || !strings.Contains(string(raw), "2 ออเดอร์") || !strings.Contains(string(raw), "1 ไม้") {
 		t.Fatalf("unexpected kill switch flex card: %s", raw)
+	}
+	if c.longHTTP == nil || c.longHTTP.Timeout < 30*time.Second {
+		t.Fatalf("expected longHTTP timeout >= 30s, got %v", c.longHTTP)
+	}
+}
+
+func TestClientResetCircuitBreakerAndFailedKillPositions(t *testing.T) {
+	var calledReset bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/trading/execution/reset-circuit-breaker":
+			calledReset = true
+			_, _ = w.Write([]byte(`{"account":{"vaultBalanceThb":"1000.00","botEquityThb":"2050.00"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/trading/execution/kill-switch":
+			_, _ = w.Write([]byte(`{"ok":false,"mode":"BINANCE_TESTNET","canceledOrders":0,"closedPositions":1,"failedPositions":["pos-f1"],"reason":"partial"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	resetCard, err := c.ResetCircuitBreaker(context.Background())
+	if err != nil || !calledReset || resetCard.Type != "flex" {
+		t.Fatalf("ResetCircuitBreaker failed: err=%v called=%v", err, calledReset)
+	}
+	killCard, err := c.TriggerKillSwitch(context.Background(), "partial", true)
+	if err != nil {
+		t.Fatalf("TriggerKillSwitch failed: %v", err)
+	}
+	raw, _ := json.Marshal(killCard)
+	if !strings.Contains(string(raw), "pos-f1") {
+		t.Fatalf("expected failedPositions in card, got %s", raw)
 	}
 }

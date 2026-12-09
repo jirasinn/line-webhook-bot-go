@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jirasinn/line-webhook-bot-go/internal/line"
@@ -32,12 +33,15 @@ type Store interface {
 	SaveMessage(ctx context.Context, rec MessageRecord) error
 }
 
-// GoldController lets the LINE bot query and pause/resume/kill the trading terminal.
+// GoldController lets the LINE bot query and pause/resume/kill/reset the trading terminal.
 type GoldController interface {
 	GetPortfolioCard(ctx context.Context) (line.FlexMessage, error)
 	SetBotEnabled(ctx context.Context, enabled bool) (line.FlexMessage, error)
 	TriggerKillSwitch(ctx context.Context, reason string, flatten bool) (line.FlexMessage, error)
+	ResetCircuitBreaker(ctx context.Context) (line.FlexMessage, error)
 }
+
+const resetConfirmTTL = 60 * time.Second
 
 // Config holds optional trading terminal integration settings.
 type Config struct {
@@ -48,16 +52,27 @@ type Config struct {
 
 // Bot handles LINE events.
 type Bot struct {
-	replier Replier
-	dedupe  Deduper
-	store   Store
-	cfg     Config
-	log     *slog.Logger
+	replier      Replier
+	dedupe       Deduper
+	store        Store
+	cfg          Config
+	log          *slog.Logger
+	mu           sync.Mutex
+	pendingReset map[string]time.Time
+	now          func() time.Time
 }
 
 // New creates a Bot.
 func New(r Replier, d Deduper, s Store, cfg Config, log *slog.Logger) *Bot {
-	return &Bot{replier: r, dedupe: d, store: s, cfg: cfg, log: log}
+	return &Bot{
+		replier:      r,
+		dedupe:       d,
+		store:        s,
+		cfg:          cfg,
+		log:          log,
+		pendingReset: make(map[string]time.Time),
+		now:          time.Now,
+	}
 }
 
 // HandleEvents processes events one by one.
@@ -124,7 +139,8 @@ func (b *Bot) buildReply(ctx context.Context, text, userID string) any {
 				{Name: "พอร์ต", Value: "ดูเงิน 2 กระเป๋า · สถานะบอท · กรอบเข้าซื้อ/ขาย"},
 				{Name: "หยุดบอท", Value: "พักการเปิดไม้ใหม่ชั่วคราว (SL ยังทำงานปกติ)"},
 				{Name: "เปิดบอท", Value: "ให้บอทกลับมาเฝ้ากราฟและเปิดไม้อัตโนมัติ"},
-				{Name: "/kill", Value: "หยุดฉุกเฉิน + ยกเลิกออเดอร์ค้าง (พิมพ์ '/kill flatten' เพื่อปิดไม้ทันที)"},
+				{Name: "/kill", Value: "หยุดฉุกเฉิน + ยกเลิกออเดอร์เข้าค้าง (พิมพ์ '/kill flatten' เพื่อปิดไม้ทันที)"},
+				{Name: "/reset-cb", Value: "ปลดล็อก Circuit Breaker (ต้องยืนยันอีกครั้งภายใน 60 วินาที)"},
 				{Name: "คำสั่ง", Value: "แสดงเมนูคำสั่งนี้"},
 			},
 		})
@@ -164,7 +180,46 @@ func (b *Bot) buildReply(ctx context.Context, text, userID string) any {
 		card, err := b.cfg.Gold.SetBotEnabled(ctx, true)
 		if err != nil {
 			b.log.Error("bot resume failed", "err", err)
-			return line.NewTextMessage("สั่งเปิดบอทไม่สำเร็จ กรุณาลองใหม่")
+			return line.NewTextMessage("สั่งเปิดบอทไม่สำเร็จ (หากติด Circuit Breaker กรุณาพิมพ์ '/reset-cb' เพื่อปลดล็อก)")
+		}
+		return card
+	case "/reset-cb", "reset-cb", "ปลดล็อก":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ API ของบอทในระบบ")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		b.mu.Lock()
+		b.pendingReset[strings.TrimSpace(userID)] = b.now().Add(resetConfirmTTL)
+		b.mu.Unlock()
+		return line.NewAlertCard(line.AlertCard{
+			Event:       "CIRCUIT_BREAKER",
+			Title:       "⚠️ ยืนยันการปลดล็อก Circuit Breaker?",
+			Description: "ระบบจะตรวจ Exchange Reconciliation ก่อนปลดล็อก — พิมพ์ 'ยืนยันปลดล็อก' หรือ '/reset-cb confirm' ภายใน 60 วินาที",
+			Color:       "gold",
+		})
+	case "ยืนยันปลดล็อก", "/reset-cb confirm", "reset-cb confirm":
+		if b.cfg.Gold == nil {
+			return line.NewTextMessage("ยังไม่ได้เชื่อมต่อ API ของบอทในระบบ")
+		}
+		if !b.isAuthorizedOwner(userID) {
+			return line.NewTextMessage("บัญชีนี้สงวนสิทธิ์เฉพาะเจ้าของพอร์ตเท่านั้น")
+		}
+		uid := strings.TrimSpace(userID)
+		b.mu.Lock()
+		exp, ok := b.pendingReset[uid]
+		if ok {
+			delete(b.pendingReset, uid)
+		}
+		b.mu.Unlock()
+		if !ok || !b.now().Before(exp) {
+			return line.NewTextMessage("คำขอยืนยันหมดอายุหรือไม่พบคำขอ กรุณาพิมพ์ '/reset-cb' ใหม่อีกครั้ง")
+		}
+		card, err := b.cfg.Gold.ResetCircuitBreaker(ctx)
+		if err != nil {
+			b.log.Error("reset circuit breaker failed", "err", err)
+			return line.NewTextMessage("ปลดล็อก Circuit Breaker ไม่สำเร็จ (Reconcile อาจยังไม่ผ่าน หรือยังมีไม้ค้าง)")
 		}
 		return card
 	case "/kill", "kill", "kill-switch", "ฆ่าบอท", "/kill flatten", "kill flatten":
