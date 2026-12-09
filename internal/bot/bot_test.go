@@ -173,6 +173,7 @@ type fakeGold struct {
 	killCalled  bool
 	killFlatten bool
 	killReason  string
+	resetCalled bool
 }
 
 func (f *fakeGold) GetPortfolioCard(context.Context) (line.FlexMessage, error) {
@@ -189,6 +190,11 @@ func (f *fakeGold) TriggerKillSwitch(_ context.Context, reason string, flatten b
 	f.killReason = reason
 	f.killFlatten = flatten
 	return line.NewAlertCard(line.AlertCard{Event: "CIRCUIT_BREAKER", Title: "Killed"}), nil
+}
+
+func (f *fakeGold) ResetCircuitBreaker(context.Context) (line.FlexMessage, error) {
+	f.resetCalled = true
+	return line.NewAlertCard(line.AlertCard{Event: "BOT_CONTROL", Title: "Unlocked"}), nil
 }
 
 func TestBot_GoldCommandsAndOwnerGuard(t *testing.T) {
@@ -288,5 +294,62 @@ func TestMemoryStore_CapsAtMaxMessages(t *testing.T) {
 	msgs := s.Messages()
 	if len(msgs) != maxMemoryStoreMessages {
 		t.Fatalf("len(msgs) = %d, want %d", len(msgs), maxMemoryStoreMessages)
+	}
+}
+
+func TestBot_ResetCircuitBreakerTwoStepConfirm(t *testing.T) {
+	r := &fakeReplier{}
+	fg := &fakeGold{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	b := New(r, NewMemoryDeduper(time.Hour), NewMemoryStore(), Config{
+		Gold:        fg,
+		OwnerUserID: "U_OWNER",
+	}, log)
+	b.now = func() time.Time { return now }
+
+	// 1. Non-owner rejected
+	stranger := textEvent("rcb-1", "rt1", "/reset-cb")
+	stranger.Source.UserID = "U_STRANGER"
+	b.HandleEvents(context.Background(), []line.Event{stranger})
+	if fg.resetCalled {
+		t.Fatalf("stranger must not trigger reset")
+	}
+
+	// 2. Confirm without init -> rejected cleanly
+	confirmNoInit := textEvent("rcb-2", "rt2", "ยืนยันปลดล็อก")
+	confirmNoInit.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{confirmNoInit})
+	if fg.resetCalled {
+		t.Fatalf("confirm without /reset-cb must not call ResetCircuitBreaker")
+	}
+
+	// 3. /reset-cb -> asks confirmation, does NOT call ResetCircuitBreaker yet
+	initEv := textEvent("rcb-3", "rt3", "/reset-cb")
+	initEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{initEv})
+	if fg.resetCalled {
+		t.Fatalf("/reset-cb alone must not call ResetCircuitBreaker")
+	}
+
+	// 4. Advance clock past 60s -> expired confirm rejected
+	now = now.Add(61 * time.Second)
+	expiredEv := textEvent("rcb-4", "rt4", "/reset-cb confirm")
+	expiredEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{expiredEv})
+	if fg.resetCalled {
+		t.Fatalf("expired confirm must not call ResetCircuitBreaker")
+	}
+
+	// 5. Re-init and confirm within 60s -> succeeds
+	initEv2 := textEvent("rcb-5", "rt5", "ปลดล็อก")
+	initEv2.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{initEv2})
+	now = now.Add(10 * time.Second)
+	confirmEv := textEvent("rcb-6", "rt6", "ยืนยันปลดล็อก")
+	confirmEv.Source.UserID = "U_OWNER"
+	b.HandleEvents(context.Background(), []line.Event{confirmEv})
+	if !fg.resetCalled {
+		t.Fatalf("expected ResetCircuitBreaker to be called after valid 2-step confirm")
 	}
 }

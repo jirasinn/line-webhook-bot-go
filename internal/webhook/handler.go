@@ -18,8 +18,8 @@ const (
 	// maxBodyBytes protects us from huge request bodies. Real webhook bodies are small.
 	maxBodyBytes = 1 << 20 // 1 MiB
 
-	// processTimeout bounds the background work for one webhook call.
-	processTimeout = 15 * time.Second
+	// processTimeout bounds the background work for one webhook call (covers /kill flatten).
+	processTimeout = 45 * time.Second
 )
 
 // EventHandler processes events after the webhook has been accepted.

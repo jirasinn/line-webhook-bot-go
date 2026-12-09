@@ -19,16 +19,18 @@ import (
 
 // Client talks to the trading terminal's REST API.
 type Client struct {
-	APIKey  string
-	baseURL string
-	http    *http.Client
+	APIKey   string
+	baseURL  string
+	http     *http.Client
+	longHTTP *http.Client
 }
 
 // NewClient creates a trading terminal API client.
 func NewClient(baseURL string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: 6 * time.Second},
+		baseURL:  strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		http:     &http.Client{Timeout: 6 * time.Second},
+		longHTTP: &http.Client{Timeout: 35 * time.Second},
 	}
 }
 
@@ -199,22 +201,23 @@ func (c *Client) SetBotEnabled(ctx context.Context, enabled bool) (line.FlexMess
 }
 
 type killSwitchResponse struct {
-	Ok              bool   `json:"ok"`
-	Mode            string `json:"mode"`
-	CanceledOrders  int    `json:"canceledOrders"`
-	ClosedPositions int    `json:"closedPositions"`
-	Reason          string `json:"reason"`
+	Ok              bool     `json:"ok"`
+	Mode            string   `json:"mode"`
+	CanceledOrders  int      `json:"canceledOrders"`
+	ClosedPositions int      `json:"closedPositions"`
+	FailedPositions []string `json:"failedPositions"`
+	Reason          string   `json:"reason"`
 }
 
 // TriggerKillSwitch trips the emergency kill switch on the trading terminal,
-// cancels open exchange orders, and optionally flattens open live positions.
+// cancels open entry orders, and optionally flattens open live positions.
 func (c *Client) TriggerKillSwitch(ctx context.Context, reason string, flatten bool) (line.FlexMessage, error) {
 	var res killSwitchResponse
 	body := map[string]any{
 		"reason":  strings.TrimSpace(reason),
 		"flatten": flatten,
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/trading/execution/kill-switch", body, &res); err != nil {
+	if err := c.doJSONWithClient(ctx, c.longHTTP, http.MethodPost, "/api/trading/execution/kill-switch", body, &res); err != nil {
 		return line.FlexMessage{}, err
 	}
 
@@ -227,20 +230,56 @@ func (c *Client) TriggerKillSwitch(ctx context.Context, reason string, flatten b
 		desc = "ปิดบอทฉุกเฉินและยกเลิกออเดอร์ค้างบนกระดานแล้ว"
 	}
 
+	fields := []line.AlertField{
+		{Name: "โหมด", Value: mode},
+		{Name: "ยกเลิกออเดอร์ค้าง", Value: fmt.Sprintf("%d ออเดอร์", res.CanceledOrders)},
+		{Name: "ปิดไม้ที่เปิดอยู่", Value: fmt.Sprintf("%d ไม้", res.ClosedPositions)},
+	}
+	if len(res.FailedPositions) > 0 {
+		fields = append(fields, line.AlertField{
+			Name:  "ปิดไม่สำเร็จ",
+			Value: fmt.Sprintf("%d ไม้ (%s)", len(res.FailedPositions), strings.Join(res.FailedPositions, ", ")),
+		})
+	}
+
 	return line.NewAlertCard(line.AlertCard{
 		Event:       "CIRCUIT_BREAKER",
 		Title:       "🛑 Emergency Kill Switch ทำงานแล้ว",
 		Description: desc,
 		Color:       "bad",
+		Fields:      fields,
+	}), nil
+}
+
+// ResetCircuitBreaker verifies exchange reconciliation and unlocks the Circuit Breaker.
+func (c *Client) ResetCircuitBreaker(ctx context.Context) (line.FlexMessage, error) {
+	var acc accountResponse
+	body := map[string]bool{"enableBot": true}
+	if err := c.doJSONWithClient(ctx, c.longHTTP, http.MethodPost, "/api/trading/execution/reset-circuit-breaker", body, &acc); err != nil {
+		return line.FlexMessage{}, err
+	}
+
+	a := acc.Account
+	return line.NewAlertCard(line.AlertCard{
+		Event:       "BOT_CONTROL",
+		Title:       "🔓 ปลดล็อก Circuit Breaker แล้ว",
+		Description: "ตรวจสอบ Reconcile ผ่านเรียบร้อยและเปิดบอทอัตโนมัติแล้ว",
+		Color:       "good",
 		Fields: []line.AlertField{
-			{Name: "โหมด", Value: mode},
-			{Name: "ยกเลิกออเดอร์ค้าง", Value: fmt.Sprintf("%d ออเดอร์", res.CanceledOrders)},
-			{Name: "ปิดไม้ที่เปิดอยู่", Value: fmt.Sprintf("%d ไม้", res.ClosedPositions)},
+			{Name: "ตู้เซฟ (Safe Vault)", Value: "฿" + a.VaultBalanceThb},
+			{Name: "พอร์ตบอท (Bot Wallet)", Value: "฿" + a.BotEquityThb},
 		},
 	}), nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, dst any) error {
+	return c.doJSONWithClient(ctx, c.http, method, path, reqBody, dst)
+}
+
+func (c *Client) doJSONWithClient(ctx context.Context, client *http.Client, method, path string, reqBody any, dst any) error {
+	if client == nil {
+		client = c.http
+	}
 	var reader io.Reader
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
@@ -261,7 +300,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, d
 		req.Header.Set("X-API-Key", key)
 	}
 
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("terminal: request %s %s: %w", method, path, err)
 	}
